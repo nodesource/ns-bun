@@ -60,6 +60,18 @@ uint64_t us_internal_monotonic_ns(void) {
 }
 #endif
 
+static _Thread_local struct us_loop_timing us_js_loop_timing;
+
+struct us_loop_timing *us_loop_timing_of_current_thread(void) {
+    return &us_js_loop_timing;
+}
+
+uint64_t us_loop_timing_now_ns(void) {
+    return us_internal_monotonic_ns();
+}
+
+void (*us_loop_iteration_hook)(struct us_loop_timing *timing, uint64_t now_ns) = NULL;
+
 void us_internal_enable_sweep_timer(struct us_loop_t *loop) {
     loop->data.sweep_timer_count++;
     if (loop->data.sweep_timer_count == 1) {
@@ -601,7 +613,39 @@ void us_loop_run_bun_tick(struct us_loop_t *loop, const struct timespec* timeout
         }
     }
 
+    struct us_loop_timing *timing = loop->data.jsc_vm ? us_loop_timing_of_current_thread() : NULL;
+    if (timing) {
+        const uint64_t poll_now_ns = us_loop_timing_now_ns();
+        if (loop->data.tick_depth == 1) {
+            if (us_loop_iteration_hook)
+                us_loop_iteration_hook(timing, poll_now_ns);
+            __atomic_store_n(&timing->iterations, timing->iterations + 1, __ATOMIC_RELAXED);
+        }
+        if (!timing->start_ns)
+            __atomic_store_n(&timing->start_ns, poll_now_ns, __ATOMIC_RELAXED);
+        /* A wait after a wakeup can still block: the wakeup may already be drained. */
+        if (!timeout || timeout->tv_sec != 0 || timeout->tv_nsec != 0) {
+            __atomic_store_n(&timing->exit_ns, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&timing->entry_ns, poll_now_ns, __ATOMIC_RELEASE);
+        }
+    }
+
     us_internal_loop_wait(loop, timeout, now_ns, will_idle_inside_event_loop);
+
+    if (timing) {
+        const uint64_t poll_now_ns = us_loop_timing_now_ns();
+        const uint64_t entry_ns = timing->entry_ns;
+        if (entry_ns) {
+            __atomic_store_n(&timing->idle_ns, timing->idle_ns + (poll_now_ns - entry_ns), __ATOMIC_RELAXED);
+            __atomic_store_n(&timing->entry_ns, 0, __ATOMIC_RELAXED);
+        }
+        __atomic_store_n(&timing->exit_ns, poll_now_ns, __ATOMIC_RELEASE);
+        if (loop->num_ready_polls > 0) {
+            __atomic_store_n(&timing->events, timing->events + loop->num_ready_polls, __ATOMIC_RELAXED);
+            if (!will_idle_inside_event_loop)
+                __atomic_store_n(&timing->events_waiting, timing->events_waiting + loop->num_ready_polls, __ATOMIC_RELAXED);
+        }
+    }
 
     /* Before anything can allocate again. */
     if (handed_off)
