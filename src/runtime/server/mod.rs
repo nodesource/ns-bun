@@ -336,7 +336,9 @@ impl<const SSL: bool, const DEBUG: bool> Drop for NewServer<SSL, DEBUG> {
         self.notify_inspector_server_stopped();
         self.abort_handle.leave();
 
-        self.listener.set(None);
+        if self.listener.take().is_some() {
+            bun_jsc::nsolid_agent::count_handle(self.nsolid_handle(true), false);
+        }
         self.h3_app.set(None);
         if let Some(h2_app) = self.h2_app.take() {
             // A drain may still be queued for it.
@@ -486,6 +488,19 @@ impl<const SSL: bool, const DEBUG: bool> NewServer<SSL, DEBUG> {
         self.pending_requests.set(self.pending_requests.get() + 1);
     }
 
+    /// What N|Solid counts the server's listener (`listener`) or its
+    /// connections as. A connection that upgrades to a WebSocket leaves the
+    /// count when it upgrades.
+    fn nsolid_handle(&self, listener: bool) -> bun_jsc::nsolid_agent::Handle {
+        use bun_jsc::nsolid_agent::Handle;
+        match (&self.config.get().address, listener) {
+            (server_config::Address::Unix(_), true) => Handle::PipeServer,
+            (server_config::Address::Unix(_), false) => Handle::PipeSocket,
+            (_, true) => Handle::TcpServer,
+            (_, false) => Handle::TcpSocket,
+        }
+    }
+
     /// uWS filter: `+2` at TCP accept (before any TLS handshake), `-2` on
     /// `HttpContext::onClose` / `HttpResponse::destroyForUpgrade()` — see
     /// `AsyncSocketData::filteredAccept`. Feeds [`Self::active_connection_count`].
@@ -498,6 +513,12 @@ impl<const SSL: bool, const DEBUG: bool> NewServer<SSL, DEBUG> {
         // SAFETY: `user_data` is the `*mut Self` registered in `listen()`; the server outlives every socket in its app.
         let this = unsafe { &*user_data.cast::<Self>() };
         // Count from accept (2 / -2), not from open (1 / -1): a TLS socket still handshaking will dispatch once that completes.
+        match opened {
+            2 | -2 | -4 => {
+                bun_jsc::nsolid_agent::count_handle(this.nsolid_handle(false), opened == 2)
+            }
+            _ => {}
+        }
         match opened {
             2 => {
                 this.note_connection_opened();
@@ -1551,7 +1572,9 @@ impl<const SSL: bool, const DEBUG: bool> NewServer<SSL, DEBUG> {
         }
 
         let already_terminated = self.flags.get().contains(ServerFlags::TERMINATED);
-        let Some(listener) = self.listener.take() else {
+        let Some(listener) = self.listener.take().inspect(|_| {
+            bun_jsc::nsolid_agent::count_handle(self.nsolid_handle(true), false);
+        }) else {
             if Self::HAS_H3 && self.h3_app().is_some() {
                 self.unref();
                 self.notify_inspector_server_stopped();
@@ -1809,6 +1832,7 @@ impl<const SSL: bool, const DEBUG: bool> NewServer<SSL, DEBUG> {
         };
         let fd = (!SSL).then(|| listener.fd());
         self.listener.set(Some(listener));
+        bun_jsc::nsolid_agent::count_handle(self.nsolid_handle(true), true);
         self.vm().event_loop_handle.set(Some(bun_uws::Loop::get()));
         if let Some(fd) = fd {
             self.vm().add_listening_socket_for_watch_mode(fd);
@@ -2756,6 +2780,10 @@ impl<const SSL: bool, const DEBUG: bool> NewServer<SSL, DEBUG> {
                                     && refused_ports.len() < MAX_REFUSED_PORTS
                                     && let Some(ls) = this_ref.listener.take()
                                 {
+                                    bun_jsc::nsolid_agent::count_handle(
+                                        this_ref.nsolid_handle(true),
+                                        false,
+                                    );
                                     refused_ports.push(ls);
                                     continue;
                                 }
