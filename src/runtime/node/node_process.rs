@@ -193,6 +193,7 @@ pub(crate) extern "C" fn Bun__Node__getDisabledWarnings(
 const VERSION_Z: &str = const_format::concatcp!("v", Global::package_json_version, "\0");
 const VERSION_WITH_SHA_Z: &str =
     const_format::concatcp!("v", Global::package_json_version_with_sha, "\0");
+const NSOLID_BUN_VERSION_Z: &str = const_format::concatcp!(Global::nsolid_bun_version, "\0");
 const VERSION_SHA_Z: &str = const_format::concatcp!(Environment::GIT_SHA, "\0");
 
 // Each is a `const char*` to C++: a reference to an array is one pointer wide.
@@ -201,6 +202,9 @@ static Bun__version: &[u8; VERSION_Z.len()] = VERSION_Z.as_bytes().as_array().un
 #[unsafe(no_mangle)]
 static Bun__version_with_sha: &[u8; VERSION_WITH_SHA_Z.len()] =
     VERSION_WITH_SHA_Z.as_bytes().as_array().unwrap();
+#[unsafe(no_mangle)]
+static Bun__nsolidBunVersion: &[u8; NSOLID_BUN_VERSION_Z.len()] =
+    NSOLID_BUN_VERSION_Z.as_bytes().as_array().unwrap();
 #[unsafe(no_mangle)]
 static Bun__version_sha: &[u8; VERSION_SHA_Z.len()] = VERSION_SHA_Z.as_bytes().as_array().unwrap();
 
