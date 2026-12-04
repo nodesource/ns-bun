@@ -1,6 +1,7 @@
 // What "node:dns" and "node:dns/promises" share.
 // https://github.com/nodejs/node/blob/v26.12.1/lib/internal/dns/utils.js
 const { isIP } = require("internal/net/isIP");
+const nsolidHooks = require("internal/nsolid/hooks");
 const { hasObserver, reportUncaughtException, startPerf, stopPerf } = require("internal/shared");
 const {
   validateArray,
@@ -330,7 +331,20 @@ function stopObserving(req: ReqWrap, detail: object) {
   if (hasObserver("dns")) stopPerf(req, kPerfHooksContext, { detail });
 }
 
+// The N|Solid agent, when it runs, traces each query (internal/nsolid/tracing.ts), from before the binding starts it
+// to before its callback runs.
+function traceStart(req: ReqWrap, operation: number, host: string, port?: number) {
+  const start = nsolidHooks.dnsQueryStart;
+  if (start !== undefined) start(req, operation, host, port);
+}
+
+function traceEnd(req: ReqWrap, failed: boolean, answer?: unknown) {
+  const end = nsolidHooks.dnsQueryEnd;
+  if (end !== undefined) end(req, failed, answer);
+}
+
 function onlookup(this: GetAddrInfoReqWrap, err: number, addresses: string[]) {
+  traceEnd(this, !!err, err ? undefined : addresses[0]);
   if (err) return this.callback(new DNSException(err, "getaddrinfo", this.hostname));
 
   this.callback(null, addresses[0], this.family || isIP(addresses[0]));
@@ -338,7 +352,10 @@ function onlookup(this: GetAddrInfoReqWrap, err: number, addresses: string[]) {
 }
 
 function onlookupall(this: GetAddrInfoReqWrap, err: number, addresses: any[]) {
-  if (err) return this.callback(new DNSException(err, "getaddrinfo", this.hostname));
+  if (err) {
+    traceEnd(this, true);
+    return this.callback(new DNSException(err, "getaddrinfo", this.hostname));
+  }
 
   const family = this.family;
   for (let i = 0; i < addresses.length; i++) {
@@ -346,11 +363,13 @@ function onlookupall(this: GetAddrInfoReqWrap, err: number, addresses: any[]) {
     addresses[i] = { address, family: family || isIP(address) };
   }
 
+  traceEnd(this, false, addresses);
   this.callback(null, addresses);
   if (this[kPerfHooksContext]) stopObserving(this, { addresses });
 }
 
 function onlookupservice(this: GetNameInfoReqWrap, err: number, hostname: string, service: string) {
+  traceEnd(this, !!err, hostname);
   if (err) return this.callback(new DNSException(err, "getnameinfo", this.hostname));
 
   this.callback(null, hostname, service);
@@ -358,6 +377,7 @@ function onlookupservice(this: GetNameInfoReqWrap, err: number, hostname: string
 }
 
 function onresolve(this: QueryReqWrap, err: string | number, result: unknown) {
+  traceEnd(this, !!err, result);
   if (err) return this.callback(new DNSException(err, this.bindingName, this.hostname));
 
   this.callback(null, result);
@@ -398,8 +418,12 @@ function startLookup(hostname: string, options: LookupOptions, callback: Callbac
         ? DNS_ORDER_IPV6_FIRST
         : DNS_ORDER_VERBATIM;
 
+  traceStart(req, 0, hostname);
   const err = cares.getaddrinfo(req, hostname, family, hints, order);
-  if (err) throw new DNSException(err, "getaddrinfo", hostname);
+  if (err) {
+    traceEnd(req, true);
+    throw new DNSException(err, "getaddrinfo", hostname);
+  }
   if (hasObserver("dns")) {
     const detail = { hostname, family, hints, verbatim: order === DNS_ORDER_VERBATIM, order: orderName };
     startPerf(req, kPerfHooksContext, { type: "dns", name: "lookup", detail });
@@ -415,8 +439,12 @@ function startLookupService(address: string, port: number, callback: Callback, p
   req.oncomplete = completeLookupService;
   if (promise) setPromise(req, promise);
 
+  traceStart(req, 1, address, port);
   const err = cares.getnameinfo(req, address, port);
-  if (err) throw new DNSException(err, "getnameinfo", address);
+  if (err) {
+    traceEnd(req, true);
+    throw new DNSException(err, "getnameinfo", address);
+  }
   if (hasObserver("dns")) {
     startPerf(req, kPerfHooksContext, { type: "dns", name: "lookupService", detail: { host: address, port } });
   }
@@ -439,8 +467,12 @@ function startQuery(
   req.ttl = ttl;
   if (promise) setPromise(req, promise);
 
+  traceStart(req, 2, hostname);
   const err = resolver._handle[bindingName](req, hostname);
-  if (err) throw new DNSException(err, bindingName, hostname);
+  if (err) {
+    traceEnd(req, true);
+    throw new DNSException(err, bindingName, hostname);
+  }
   if (hasObserver("dns")) {
     startPerf(req, kPerfHooksContext, { type: "dns", name: bindingName, detail: { host: hostname, ttl } });
   }

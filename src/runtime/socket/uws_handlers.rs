@@ -29,10 +29,12 @@ impl<const SSL: bool> VHandler for BunListener<SSL> {
         let listener = s.group_owner::<api::Listener>();
         // SAFETY: `group_owner::<Listener>()` returns the back-pointer stashed by
         // `Listener::listen`, whose listen socket is accepting.
-        let ns = api::Listener::on_create::<SSL>(unsafe { &*listener });
+        let listener = unsafe { &*listener };
+        let ns = api::Listener::on_create::<SSL>(listener);
         // SAFETY: the first event of an accepted socket, and `on_create` closes nothing.
         unsafe { s.set_owner(ns.clone()) };
         NewSocketHandler::<SSL>::from(s).set_timeout(120);
+        ns.count_opened(listener.socket_handle());
         fold(ns.on_open());
     }
 }
