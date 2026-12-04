@@ -1320,6 +1320,27 @@ describe.concurrent("bun pm diff (canonical re-print)", () => {
     expect(exitCode).toBe(0);
   });
 
+  test.each([
+    ["guard.sh", "false && \\\n  run\n", "false && \\\r\n  run\n", ["- false && \\", "+ false && \\^M"]],
+    ["install", "exit\nrun\n", "exit\r\nrun\r\n", ["- exit", "- run", "+ exit^M", "+ run^M"]],
+    ["here.txt", "#!/bin/sh\ncat <<E\nE\r\nrun\nE\n", "#!/bin/sh\ncat <<E\nE\nrun\nE\n", ["- E^M", "+ E"]],
+    ["edit.bash", "exit\na\n", "exit\r\nb", ["- exit", "- a", "+ exit^M", "+ b"]],
+    ["new.zsh", undefined, "exit\r\n", ["+ exit^M"]],
+    ["here.pl", "print <<E;\nE\nrun();\nE\n", "print <<E;\nE\r\nrun();\nE\n", ["- E", "+ E^M"]],
+    ["UP.SH", "exit\n", "exit\r\n", ["- exit", "+ exit^M"]],
+    ["INDEX.HTML", "a\nb\n", "a\r\nb\r\n", []],
+    ["cli.js", "#!/usr/bin/env node\nf();\n", "#!/usr/bin/env node\nf();\r\n", []],
+    ["run.cmd", "a\nb\n", "a\r\nb\r\n", []],
+    ["LICENSE", "a\nb\n", "a\r\nb\r\n", []],
+    ["end.sh", "a\nb\n", "a\nb", []],
+  ])("a CR that ends a line is shown unless it is known to change nothing: %s", async (name, a, b, lines) => {
+    const old = a === undefined ? { "a/same": "", "b/same": "" } : { [`a/${name}`]: a };
+    const { text, exitCode } = await pretty({ ...old, [`b/${name}`]: b });
+    expect(changedLines(text).map(line => line.split("│")[1])).toEqual(lines);
+    expect(text.includes("line endings only")).toBe(lines.length === 0);
+    expect(exitCode).toBe(0);
+  });
+
   test("package.json text in the summary is shown literally, angle brackets and all", async () => {
     const { text } = await pretty({
       "a/package.json": JSON.stringify({ name: "x", version: "1.0.0", dependencies: { y: "^1.0.0" } }),
@@ -1474,6 +1495,23 @@ describe.concurrent("bun pm diff (hostile and awkward inputs)", () => {
     expect(text).toContain("‹U+202E›");
     expect(text).toContain("▲ terminal escape sequences in index.js (shown as ␛)\n");
     expect(text).toContain("▲ bidirectional text controls in auth.js (Trojan Source; shown as ‹U+202E›)\n");
+    expect(exitCode).toBe(0);
+  });
+
+  test.each([
+    ["U+2028", "\u2028", "\n"],
+    ["U+2029", "\u2029", "\n"],
+    ["a CR", "\r", "\n"],
+    ["a CR among CRLFs", "\r", "\r\n"],
+    ["a CRLF", "\r\n", "\n"],
+    ["a dash", "\u2014", "\n"],
+  ])("the changed line is the one shown after %s in a comment", async (_, between, end) => {
+    const file = (...lines: string[]) => [`/* a${between}b */`, ...lines, ""].join(end);
+    const { text, exitCode } = await pretty({
+      "a/x.js": file("f('a');", "g(1);", "h('b');"),
+      "b/x.js": file('f("a");', "g(2);", 'h("b");'),
+    });
+    expect(text.match(/│[-+] .*/g)).toEqual(["│- g(1);", "│+ g(2);"]);
     expect(exitCode).toBe(0);
   });
 
@@ -1638,7 +1676,11 @@ describe.concurrent("bun pm diff (hostile and awkward inputs)", () => {
       sha256Before: sha(binary["real.bin"][0]),
       sha256After: sha(binary["real.bin"][1]),
     });
-    expect(json.notes).toEqual(["now imports child_process (both.js)", "turned.dat was text and is now binary"]);
+    expect(json.notes).toEqual([
+      "now imports child_process (both.js)",
+      "turned.dat was text and is now binary",
+      "invisible characters in first.js (+1)",
+    ]);
 
     const piped = await diff(["./a", "./b"], String(dir));
     expect(piped.stdout).toContain(`@@ -1,1 +1,3 @@\n+/* \0 */\n ${line}+${more}`);
@@ -2316,6 +2358,92 @@ describe.concurrent("bun pm diff (engine invariants)", () => {
     }
   });
 
+  test("top-level names that direct eval can read are not renamed", async () => {
+    const files: Record<string, string> = {};
+    for (const [name, use] of [
+      ["top.js", 'console.log(eval("x"));'],
+      ["nested.cjs", 'exports.f = () => eval("x");'],
+      ["module.mjs", 'export default eval("x");'],
+    ]) {
+      files[`a/${name}`] = `var x = read(), y = other();\n${use}\n`;
+      files[`b/${name}`] = `var y = read(), x = other();\n${use}\n`;
+    }
+    for (const args of [[], ["--unminify"]]) {
+      const { text, exitCode } = await pretty(files, [...args, "--stat"]);
+      expect(text.match(/^ \S+ +│.*$/gm)!.map(line => line.split(/ +/).join(" "))).toEqual([
+        expect.stringMatching(/^ module\.mjs │ \d/),
+        expect.stringMatching(/^ nested\.cjs │ \d/),
+        expect.stringMatching(/^ top\.js │ \d/),
+      ]);
+      expect(exitCode).toBe(0);
+    }
+  });
+
+  test.each([[[]], [["--raw"]]])("-w shows whitespace that changes what runs %j", async flags => {
+    const { text, exitCode } = await pretty(
+      {
+        "a/after-backslash.sh": "echo \\\nrun\n",
+        "b/after-backslash.sh": "echo \\ \nrun\n",
+        "a/blank-after-backslash.sh": "echo \\\nrun\n",
+        "b/blank-after-backslash.sh": "echo \\\n\nrun\n",
+        "a/cr-first.sh": "x\nrun\n",
+        "b/cr-first.sh": "x\n\rrun\n",
+        "a/form-feed.sh": "x run\n",
+        "b/form-feed.sh": "x\frun\n",
+        "a/bin": "#!/bin/sh\n",
+        "b/bin": "\n#!/bin/sh\n",
+        "a/cr.js": "// note run()\n",
+        "b/cr.js": "// note\rrun()\n",
+        "a/cr.sh": "# note\rrun\n",
+        "b/cr.sh": "# note\nrun\n",
+        "a/crlf.txt": "one \r\ntwo\r\n",
+        "b/crlf.txt": "\none\n\n two",
+        "a/lf.js": "// note run()\n",
+        "b/lf.js": "// note\nrun()\n",
+      },
+      ["-w", "--stat", ...flags],
+    );
+    expect(text.match(/^ \S+ +│.*$/gm)!.map(line => line.split(/ +/).join(" "))).toEqual([
+      " after-backslash.sh │ 2 +-",
+      " bin │ 1 +",
+      " blank-after-backslash.sh │ 1 +",
+      " cr-first.sh │ 2 +-",
+      " cr.js │ 2 +-",
+      " cr.sh │ 3 ++-",
+      " crlf.txt │ whitespace only",
+      " form-feed.sh │ 2 +-",
+      " lf.js │ 3 ++-",
+    ]);
+    expect(exitCode).toBe(0);
+  });
+
+  test.each([
+    ["dedent.py", "if ok:\n    check()\n    run()\n", "if ok:\n    check()\nrun()\n", "2 +-"],
+    ["nesting.yml", "a:\n  b: 1\n  c: 2\n", "a:\n  b: 1\nc: 2\n", "2 +-"],
+    ["Makefile", "all:\n\tx = 1\n", "all:\nx = 1\n", "2 +-"],
+    ["here.sh", "cat <<E\nE \nrun\nE\n", "cat <<E\nE\nrun\nE\n", "2 +-"],
+    ["script.txt", "#!/usr/bin/python\nif a:\n b()\n c()\n", "#!/usr/bin/python\nif a:\n b()\nc()\n", "2 +-"],
+    ["string.js", `f("a b");\n`, `f("a  b");\n`, "2 +-"],
+    ["template.js", "f(`\n a`);\n", "f(`\na`);\n", "2 +-"],
+    ["string.json", `{ "a": "b c" }\n`, `{ "a": "b  c" }\n`, "2 +-"],
+    ["string.css", `a { content: "b c" }\n`, `a { content: "b  c" }\n`, "2 +-"],
+    ["CMakeLists.txt", `set(A "b c")\n`, `set(A "b  c")\n`, "2 +-"],
+    ["inline.html", `<script>f("a b")</script>\n`, `<script>f("a  b")</script>\n`, "2 +-"],
+    ["broken.js", `f("a b"\n`, `f("a  b"\n`, "2 +-"],
+    ["indent.js", "if (a) {\n  f(); // b c\n}\n", "if (a) {\n\tf(); // b  c\n}\n", "whitespace only"],
+    ["indent.json", `{\n  "a": 1\n}\n`, `{\n\t"a": 1\n}\n`, "whitespace only"],
+    ["indent.d.ts", "interface A {\n  b: 1;\n}\n", "interface A {\n\tb: 1;\n}\n", "whitespace only"],
+    ["indent.md", "a\n  b\n", "a\n\nb \n", "whitespace only"],
+    ["README.MD", "a\n  b\n", "a\nb\n", "whitespace only"],
+    ["LICENSE", "a\n  b\n", "a\nb\n", "whitespace only"],
+  ])("-w hides spacing only where it is layout: %s", async (name, a, b, shown) => {
+    const runs = await Promise.all(
+      [[], ["--raw"]].map(flags => pretty({ [`a/${name}`]: a, [`b/${name}`]: b }, ["-w", "--stat", ...flags])),
+    );
+    expect(runs.map(({ text }) => text.match(/│ +(.*)/)![1])).toEqual([shown, "whitespace only"]);
+    expect(runs.map(({ exitCode }) => exitCode)).toEqual([0, 0]);
+  });
+
   test("a package.json name that is not an npm name is never printed or looked up", async () => {
     // A hostile tarball naming itself with an OSC sequence must not reach the terminal via the header or status.
     const evil = "\u001b]52;c;aGk=\u0007pkg";
@@ -2338,6 +2466,127 @@ describe.concurrent("bun pm diff (engine invariants)", () => {
     expect(out + err).not.toContain("\u001b]52");
     expect(err).toContain('has no package.json "name"');
     expect(code).toBe(1);
+  });
+
+  test.each([
+    ["in a string", `a\u200B\u{E0100}\u3164`, "a‹U+200B›‹U+E0100›‹U+3164›"],
+    ["a selector after what is no emoji", `a\uFE0F─\uFE0F世\uFE0F1\uFE0F`, "a‹U+FE0F›─‹U+FE0F›世‹U+FE0F›1‹U+FE0F›"],
+    ["a second selector", `❤\uFE0F\uFE0F`, "❤\uFE0F‹U+FE0F›"],
+    ["a joiner that joins nothing", `✅\u200D ا\u200C é\u200Dé`, "✅‹U+200D› ا‹U+200C› é‹U+200D›é"],
+    ["a non-joiner between emoji", `👩\u200C💻`, "👩‹U+200C›💻"],
+    ["a joiner that leaves letters as they are", `ا\u200Cد क\u200Dष ی\u200Dخ`, "ا‹U+200C›د क‹U+200D›ष ی‹U+200D›خ"],
+    ["a second joiner", `ی\u200C\u200Cخ क्\u200D\u200Dष`, "ی‹U+200C›‹U+200C›خ क्\u200D‹U+200D›ष"],
+    ["parts of words", `می\u200Cخواهم क्\u200Dष क्\u200Cष`, null],
+    ["blanks", `\u2800\uFFFC\u{13430}`, "‹U+2800›‹U+FFFC›‹U+13430›"],
+    ["parts of emoji", `❤\uFE0F\u200D🔥 👩🏽\u200D💻 1\uFE0F\u20E3 ✔\uFE0E`, null],
+  ])("invisible characters are drawn: %s", async (_, added, drawn) => {
+    const { text, exitCode } = await pretty({ "a/x.js": `f();\n`, "b/x.js": `f();\nf("${added}");\n` });
+    expect(changed(text)).toEqual([`+ f("${drawn ?? added}");`]);
+    expect(text.includes("▲ invisible characters in x.js")).toBe(drawn !== null);
+    expect(exitCode).toBe(0);
+  });
+
+  test.each([
+    ["a selector", "😀", "😀\uFE0F", "😀", "😀‹U+FE0F›"],
+    ["a joiner", "👩💻", "👩\u200D💻", "👩💻", "👩‹U+200D›💻"],
+    ["a joiner in a word", "میخ", "می\u200Cخ", "میخ", "می‹U+200C›خ"],
+    ["what follows a selector", "1\uFE0F\u20E3", "1\uFE0F!", "1‹U+FE0F›\u20E3", "1‹U+FE0F›!"],
+  ])("two lines that differ in %s do not look the same", async (_, a, b, shownA, shownB) => {
+    const { text, exitCode } = await pretty({ "a/x.txt": `key ${a}\n`, "b/x.txt": `key ${b}\n` });
+    expect(changed(text)).toEqual([`- key ${shownA}`, `+ key ${shownB}`]);
+    expect(exitCode).toBe(0);
+  });
+
+  test("Default_Ignorable_Code_Point is drawn, and U+FE0F after all but emoji", async () => {
+    const points = [
+      [0xa8, 0xb0, 0x34e, 0x351, 0x61b, 0x61e, 0x115e, 0x1162, 0x17b3, 0x17b7, 0x180a, 0x1811, 0x200a, 0x2028],
+      [0x202a, 0x2072, 0x2190, 0x21b0, 0x2600, 0x27c0, 0x3163, 0x3166, 0xfdff, 0xfe11, 0xfefe, 0xff01, 0xff9f, 0xffa2],
+      [0xffef, 0xfff9, 0x1bc9f, 0x1bca5, 0x1d172, 0x1d17c, 0xdffff, 0xe0003, 0xe00fe, 0xe0102, 0xe0ffe, 0xe1002],
+    ]
+      .flat()
+      .flatMap((from, i, all) => (i % 2 ? [] : Array.from({ length: all[i + 1] - from }, (_, k) => from + k)))
+      .map(point => String.fromCodePoint(point));
+    // Some are in the part of a line that is read in blocks, at each place of a block.
+    const lines = points.map(
+      (it, i) => `${Buffer.alloc(i % 3 ? 0 : i % 130, "-")}${it}\uFE0F${i % 3 ? "" : Buffer.alloc(70, "-")}`,
+    );
+    const { text, exitCode } = await pretty({ "a/all.txt": "", "b/all.txt": lines.join("\n") + "\n" });
+    const shown = text.match(/(?<=^ *\d+ │)\+ .*/gm)!;
+    const hex = (is: (point: string, i: number) => boolean) =>
+      points.filter(is).map(it => it.codePointAt(0)!.toString(16));
+    expect(hex((_, i) => /^\+ -*‹U\+\w+›‹/.test(shown[i]))).toEqual(
+      hex(it => /\p{Default_Ignorable_Code_Point}/u.test(it)),
+    );
+    expect(hex((_, i) => shown[i].includes("\uFE0F"))).toEqual(hex(it => /\p{Extended_Pictographic}/u.test(it)));
+    expect(exitCode).toBe(0);
+  });
+
+  test("a file says how many invisible characters it gained", async () => {
+    const calls = Buffer.alloc(400, "a(1);").toString();
+    const far = Buffer.alloc(600, "x").toString();
+    const pairs = {
+      "bidi.min.js": [`${calls}/*\u202E*/\n`, `${calls}/*\u202E\u202E\x1b*/\n`],
+      "bom.json": [`{"a":1}\n`, `\uFEFF{"a":1}\n`],
+      "bom-kept.json": [`\uFEFF{"a":1}\n`, `\uFEFF{ "a": 1 }\n`],
+      "comment.min.js": [`${calls}\n`, `${calls}/*\u{E0100}\u{E0101}\u{E0102}*/\n`],
+      "edit.css": [`a{b:c}\n`, `a{b:d}/*\u200B*/\n`],
+      "fewer.css": [`/*\u200B\u2060*/\n`, `/*\u200B*/\n`],
+      "joiner.css": [`/*${far}👩\u200D💻${far}*/\n`, `/*${far}👩\u200Dx${far}*/\n`],
+      "line-separator.json": [`{"a":1,"b":2}\n`, `{"a":1,\u2028"b":2}\n`],
+      "was-binary.dat": ["\0(", `run("\u200B")\n`],
+      "layout.js": [`f('\u200B', 1)\n`, `f(\n  "\u200B",\n  1\n);\n`],
+      "middle.css": [`/*\u200B${far}${far}\u200B*/\n`, `/*\u200B${far}\u200B\u200B${far}\u200B*/\n`],
+      "space.js": [`f(a, b);\n`, `f(a,\uFEFF b);\n`],
+    };
+    const files = Object.entries(pairs).flatMap(([name, [a, b]]) => [
+      [`a/${name}`, a],
+      [`b/${name}`, b],
+    ]);
+    const added = { "b/new.js": "\uFEFFf();\n", "b/new.txt": "\u00AD\n" };
+    const [{ text, exitCode }, json, stat] = await Promise.all(
+      [[], ["--json"], ["--stat"]].map(flags => pretty({ ...Object.fromEntries(files), ...added }, flags)),
+    );
+    expect(text.match(/^\S+ ─+ .*/gm)!.map(line => line.replace(/ ─+/, ""))).toEqual([
+      "bidi.min.js formatting, +2 invisible",
+      "bom-kept.json formatting only",
+      "bom.json formatting, +1 invisible",
+      "comment.min.js formatting, +3 invisible",
+      "edit.css +1 invisible normalized +1 -1",
+      "fewer.css formatting only",
+      "joiner.css +1 invisible unminified +1 -1",
+      "layout.js formatting only",
+      "line-separator.json formatting, +1 invisible",
+      "middle.css +2 invisible unminified +1 -1",
+      "new.js new +1",
+      "new.txt +1 invisible new +1",
+      "space.js formatting, +1 invisible",
+      expect.stringMatching(/^was-binary.dat \+1 invisible binary /),
+    ]);
+    expect(text).toContain("·  3 formatting only");
+    const most =
+      "comment.min.js (+3), bidi.min.js (+2), middle.css (+2), bom.json (+1), edit.css (+1), joiner.css (+1)";
+    expect(text.match(/▲ invisible .*/g)).toEqual([`▲ invisible characters in ${most} … and 4 more`]);
+    expect(stat.text).toMatch(/ new\.txt +│ +1 \+ \+1 invisible\n space\.js +│ formatting, \+1 invisible\n/);
+    expect(stat.text).toMatch(/ was-binary\.dat +│ bin +2 → 11 bytes \+1 invisible\n/);
+    const { files: reported, notes, totals } = JSON.parse(json.text);
+    expect([notes.at(-1), totals.formattingOnly]).toEqual([
+      `invisible characters in ${most}, line-separator.json (+1), new.txt (+1), space.js (+1), was-binary.dat (+1)`,
+      2,
+    ]);
+    expect(reported.slice(0, 4).map(file => [file.path, file.invisibleAdded])).toEqual([
+      ["bidi.min.js", 2],
+      ["bom-kept.json", undefined],
+      ["bom.json", 1],
+      ["comment.min.js", 3],
+    ]);
+    expect(exitCode).toBe(0);
+  });
+
+  test.each(["--name-only", "--stat"])("piped %s keeps invisible characters in names", async flag => {
+    using dir = tempDir("pm-diff-names", { "a/x": "", "b/x": "", "b/a\u00ADb.txt": "" });
+    const { stdout, exitCode } = await diff(["./a", "./b", flag], String(dir));
+    expect(stdout).toContain(" a\u00ADb.txt");
+    expect(exitCode).toBe(0);
   });
 
   test("a scope too big for the LCS table takes the windowed path and still folds a consistent rename", async () => {
@@ -2705,11 +2954,12 @@ describe.concurrent("bun pm diff (engine invariants)", () => {
     expect(exitCode).toBe(0);
   });
 
+  // Only a file of 64 MB reaches the limit. A debug build takes several seconds to scan it.
   test("style sheets under the size limit are normalized whatever they add up to", async () => {
     const { text, exitCode } = await pretty(
       {
         // As large as a file may be, and cheap: the parser gives up at the `;`.
-        "a/a.css": "@import;" + Buffer.alloc(64 * 1024 * 1024 - 8, " ").toString(),
+        "b/a.css": "@import;" + Buffer.alloc(64 * 1024 * 1024 - 8, " ").toString(),
         "a/z.css": ".a{color:red}",
         "b/z.css": ".a { color: red }",
       },
@@ -2717,7 +2967,7 @@ describe.concurrent("bun pm diff (engine invariants)", () => {
     );
     expect(text).toMatch(/\n z\.css +│ formatting only\n/);
     expect(exitCode).toBe(0);
-  });
+  }, 60_000);
 
   // A debug build byte-scans the 64 MB line slowly (~30 s); release is well under a second.
   test.skipIf(isDebug)(
