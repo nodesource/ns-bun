@@ -2,7 +2,7 @@ import * as grpc from "@grpc/grpc-js";
 import * as protoLoader from "@grpc/proto-loader";
 import { dlopen } from "bun:ffi";
 import { describe, expect, test } from "bun:test";
-import { bunEnv, bunExe, isGlibc, tempDir, tls } from "harness";
+import { bunEnv, bunExe, isDebug, isGlibc, tempDir, tls } from "harness";
 import { existsSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import http2 from "node:http2";
 import type { AddressInfo } from "node:net";
@@ -260,7 +260,9 @@ describe("N|Solid agent", () => {
       saas: undefined,
     });
     expect(headers["nsolid-agent-id"]).toMatch(/^[0-9a-f]{40}$/);
-    expect(headers["nsolid-version"]).toBe(`nsolid-bun-v${process.versions.nsolid_bun}+bun-v${Bun.version}`);
+    expect(headers["nsolid-version"]).toBe(
+      `bun-v${Bun.version.replace(/-debug$/, "")}-nsolid-v${process.versions.nsolid_bun}`,
+    );
   });
 
   test.concurrent("acknowledges every command with an empty message", async () => {
@@ -401,7 +403,16 @@ describe("N|Solid agent", () => {
       ...body
     } = info.body;
     expect({ runtime, capabilities }).toEqual({
-      runtime: { name: "bun", version: Bun.version, engine: "jsc", agent_version: versions.nsolid_bun },
+      runtime: {
+        name: "bun",
+        version: Bun.version.replace(/-debug$/, ""),
+        engine: "jsc",
+        // An empty repeated field is not on the wire, and proto-loader leaves it out.
+        ...(isDebug && { flags: ["debug"] }),
+        agent_name: "nsolid-bun",
+        agent_version: versions.nsolid_bun,
+        contract: 1,
+      },
       capabilities: {
         commands: ["info", "metrics", "packages", "profile", "reconfigure", "snapshot", "source_code", "startup_times"],
         settings: [
@@ -417,6 +428,7 @@ describe("N|Solid agent", () => {
           "tracingEnabled",
           "tracingModulesBlacklist",
         ],
+        formats: ["v8.cpuprofile", "v8.heapsnapshot"],
       },
     });
     expect(body).toEqual({

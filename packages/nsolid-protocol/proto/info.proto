@@ -4,20 +4,25 @@ import "common.proto";
 
 package grpcagent;
 
-// What runs the process: the runtime, its JavaScript engine and the agent's
-// own build, as proposed with the N|Solid Console; N|Solid's own protos don't
-// have it yet. An agent without it is N|Solid for Node.js.
-message RuntimeInfo {
-  string name = 1;           // "node" or "bun"
-  string version = 2;        // the runtime's own version: 26.12.1 for Node.js, 1.4.6 for Bun
-  string engine = 3;         // "v8" or "jsc"
-  string agent_version = 4;  // the agent's build: 6.3.11 for N|Solid, 0.1.0 for nsolid-bun
+// What runs the process and which agent build reports it, as the N|Solid
+// Console's runtime standard defines it. The Console's own fields take tags
+// from 1000, so N|Solid's additions to its protos never collide with them.
+message RuntimeIdentity {
+  string name = 1;            // the runtime's id: "bun"
+  string version = 2;         // the runtime's own version: 1.4.6
+  string engine = 3;          // "jsc"
+  repeated string flags = 4;  // how it was built: "debug" for a debug build
+  string agent_name = 5;      // "nsolid-bun"
+  string agent_version = 6;   // the agent's build: 0.1.0
+  uint32 contract = 7;        // the version of the standard it implements: 1
 }
 
-// What the agent can do. An agent without it can do what N|Solid can.
-message Capabilities {
+// What the agent can do. It replaces the Console's profile for the runtime:
+// the Console asks the process for nothing else.
+message AgentCapabilities {
   repeated string commands = 1;  // command names the agent answers
   repeated string settings = 2;  // ReconfigureBody keys the agent applies
+  repeated string formats = 3;   // the Asset formats it sends: "v8.cpuprofile"
 }
 
 message InfoBody {
@@ -38,8 +43,11 @@ message InfoBody {
   map<string, string> versions = 15;
   uint32 kernelVersion = 16;
   optional string appVersion = 17;
-  optional RuntimeInfo runtime = 18;
-  optional Capabilities capabilities = 19;
+
+  // A proof of concept sent the runtime as scalars here; never read.
+  reserved 1000 to 1002;
+  optional RuntimeIdentity runtime = 1003;
+  optional AgentCapabilities capabilities = 1004;
 }
 
 message InfoEvent {

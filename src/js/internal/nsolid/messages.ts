@@ -14,6 +14,11 @@ export default {
       [5, "struct_value", "google.protobuf.Struct", 2],
       [6, "list_value", "google.protobuf.ListValue", 2],
     ],
+    "grpcagent.AgentCapabilities": [
+      [1, "commands", "string", 1],
+      [2, "settings", "string", 1],
+      [3, "formats", "string", 1],
+    ],
     "grpcagent.Asset": [
       [1, "common", "grpcagent.CommonResponse", 0],
       [2, "thread_id", "uint64", 0],
@@ -36,10 +41,6 @@ export default {
       [2, "body", "grpcagent.BlockedLoopBody", 0],
     ],
     "grpcagent.CPUProfileArgs": [],
-    "grpcagent.Capabilities": [
-      [1, "commands", "string", 1],
-      [2, "settings", "string", 1],
-    ],
     "grpcagent.CommandArgs": [
       [1, "reconfigure", "grpcagent.ReconfigureBody", 2],
       [2, "profile", "grpcagent.ProfileArgs", 2],
@@ -108,8 +109,8 @@ export default {
       [15, "versions", "string", 4, "string"],
       [16, "kernelVersion", "uint32", 0],
       [17, "appVersion", "string", 2],
-      [18, "runtime", "grpcagent.RuntimeInfo", 2],
-      [19, "capabilities", "grpcagent.Capabilities", 2],
+      [1003, "runtime", "grpcagent.RuntimeIdentity", 2],
+      [1004, "capabilities", "grpcagent.AgentCapabilities", 2],
     ],
     "grpcagent.InfoEvent": [
       [1, "common", "grpcagent.CommonResponse", 0],
@@ -164,11 +165,14 @@ export default {
       [1, "common", "grpcagent.CommonResponse", 0],
       [2, "body", "grpcagent.ReconfigureBody", 0],
     ],
-    "grpcagent.RuntimeInfo": [
+    "grpcagent.RuntimeIdentity": [
       [1, "name", "string", 0],
       [2, "version", "string", 0],
       [3, "engine", "string", 0],
-      [4, "agent_version", "string", 0],
+      [4, "flags", "string", 1],
+      [5, "agent_name", "string", 0],
+      [6, "agent_version", "string", 0],
+      [7, "contract", "uint32", 0],
     ],
     "grpcagent.SourceCodeArgs": [
       [1, "thread_id", "int64", 0],

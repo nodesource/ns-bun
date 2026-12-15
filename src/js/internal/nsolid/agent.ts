@@ -102,8 +102,27 @@ const SPAN_EXPORT_MS = 1000;
 const SPAN_EXPORT_COUNT = 1000;
 const OTLP_BATCH = 1000;
 
-// What the agent does, as `InfoBody.capabilities` reports it: the commands it
-// answers, and the `ReconfigureBody` settings it applies.
+// A debug build's Bun.version ends in "-debug": the identity names the
+// version, and the build as a flag.
+const DEBUG_BUILD = Bun.version.endsWith("-debug");
+const BUN_VERSION = DEBUG_BUILD ? Bun.version.slice(0, -"-debug".length) : Bun.version;
+
+// What runs the process and which agent reports it, as `InfoBody.runtime`
+// (1003) reports it: the N|Solid Console's runtime standard, contract 1.
+const RUNTIME = {
+  name: "bun",
+  version: BUN_VERSION,
+  engine: "jsc",
+  flags: DEBUG_BUILD ? ["debug"] : [],
+  agent_name: "nsolid-bun",
+  agent_version: process.versions.nsolid_bun,
+  contract: 1,
+};
+
+// What the agent does, as `InfoBody.capabilities` (1004) reports it: the
+// commands it answers, the `ReconfigureBody` settings it applies, and the
+// formats of the files it sends: JavaScriptCore's profiles and snapshots in
+// V8's formats.
 const CAPABILITIES = {
   commands: ["info", "metrics", "packages", "profile", "reconfigure", "snapshot", "source_code", "startup_times"],
   settings: [
@@ -119,6 +138,7 @@ const CAPABILITIES = {
     "tracingEnabled",
     "tracingModulesBlacklist",
   ],
+  formats: ["v8.cpuprofile", "v8.heapsnapshot"],
 };
 
 // How long a continuous profile's thread may take to start or stop it: past that, the window is given up.
@@ -409,7 +429,7 @@ class Agent {
       "te": "trailers",
       "grpc-accept-encoding": "identity",
       "nsolid-agent-id": agentId,
-      "nsolid-version": `nsolid-bun-v${process.versions.nsolid_bun}+bun-v${Bun.version}`,
+      "nsolid-version": `bun-v${BUN_VERSION}-nsolid-v${process.versions.nsolid_bun}`,
     };
     const { saasToken } = endpoint;
     if (saasToken) this.metadata["nsolid-saas"] = saasToken;
@@ -1004,7 +1024,7 @@ class Agent {
   info() {
     return {
       ...nsolidInfo.infoObject(this.config, this.agentId, this.processStartMs),
-      runtime: { name: "bun", version: Bun.version, engine: "jsc", agent_version: process.versions.nsolid_bun },
+      runtime: RUNTIME,
       capabilities: CAPABILITIES,
     };
   }
