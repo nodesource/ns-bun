@@ -5,6 +5,13 @@
 // relative to the package. A package is `required` once the thread asked
 // about has loaded a module of it.
 //
+// N|Solid also lists each named package.json its module loader reads, which
+// takes in a package required by its path (`require("./lib")`). Bun's
+// resolver reads them natively, out of the agent's sight, so a loaded module
+// outside node_modules is credited to the nearest package.json above it that
+// has a name. The application's own package is left out, as N|Solid's loader
+// never reads it to resolve a require.
+//
 // Two differences, for bun install's isolated linker: a package's directory
 // may be a symlink, and dependencies are looked up from the package's real
 // directory, where its own dependencies are linked beside it.
@@ -110,6 +117,9 @@ class Inventory {
   // through its real path is listed once.
   byRealPath = new Map<string, Package>();
   scanned = false;
+  // A directory's nearest package.json: the directory that holds it, or null.
+  nearestByDir = new Map<string, string | null>();
+  ownDir: string | null | undefined;
 
   constructor(
     public mainPath: string,
@@ -205,23 +215,58 @@ class Inventory {
     }
   }
 
+  // The directory of the nearest package.json at or above `dir`, named or not,
+  // as Node.js finds a module's package scope.
+  *nearestPackageDir(dir: string): Steps<string | null> {
+    const visited: string[] = [];
+    let found: string | null = null;
+    for (let last; last !== dir; last = dir, dir = path.resolve(dir, "..")) {
+      const known = this.nearestByDir.get(dir);
+      if (known !== undefined) {
+        found = known;
+        break;
+      }
+      visited.push(dir);
+      if (yield { read: "json", path: path.resolve(dir, "package.json") }) {
+        found = dir;
+        break;
+      }
+    }
+    for (const at of visited) this.nearestByDir.set(at, found);
+    return found;
+  }
+
   // The packages a thread loaded a module of: `modules` are the keys of its
   // module registry and require.cache.
   *markRequired(modules: string[]): Steps<void> {
+    if (this.ownDir === undefined) {
+      const start = path.isAbsolute(this.mainPath) ? path.dirname(this.mainPath) : process.cwd();
+      const own = yield* this.nearestPackageDir(yield* this.realpath(start));
+      this.ownDir = own && (yield* this.realpath(own));
+    }
     const dirs = new Set<string>();
+    const outside = new Set<string>();
     for (const module of modules) {
       if (!path.isAbsolute(module)) continue;
       const dir = packageDirOf(module);
       if (dir) dirs.add(dir);
+      else outside.add(path.dirname(module));
     }
-    for (const dir of dirs) {
+    const local = new Set<string>();
+    for (const moduleDir of outside) {
+      const dir = yield* this.nearestPackageDir(moduleDir);
+      if (dir && !dirs.has(dir) && (yield* this.realpath(dir)) !== this.ownDir) local.add(dir);
+    }
+    for (const dir of [...dirs, ...local]) {
       const known = this.byRealPath.get(yield* this.realpath(dir));
       if (known) {
         known.required = true;
         continue;
       }
       const json = yield { read: "json", path: path.resolve(dir, "package.json") };
-      if (json) yield* this.add(dir, json, true);
+      // A package.json without a name outside node_modules only sets a
+      // directory's module type: N|Solid's loader doesn't list it.
+      if (json && (json.name || dirs.has(dir))) yield* this.add(dir, json, true);
     }
   }
 

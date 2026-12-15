@@ -1186,7 +1186,16 @@ describe("N|Solid agent", () => {
     await using gateway = await grpcGateway([]);
     using dir = tempDir("nsolid-packages", {
       "package.json": JSON.stringify({ name: "app" }),
-      "app.js": `require("a"); require("d"); console.log("loaded"); ${UNTIL_STDIN_CLOSES}`,
+      "app.js": `require("a"); require("d"); require("./lib"); require("./esm/x.cjs"); require("./src/util");
+        console.log("loaded"); ${UNTIL_STDIN_CLOSES}`,
+      // Required by its path, as N|Solid lists it; the app's own package and
+      // a package.json without a name are not packages of their own.
+      "lib/package.json": JSON.stringify({ name: "local-lib", version: "0.2.0", main: "main.js" }),
+      "lib/main.js": `module.exports = require("./inner/deep");`,
+      "lib/inner/deep.js": `module.exports = "deep";`,
+      "esm/package.json": JSON.stringify({ type: "commonjs" }),
+      "esm/x.cjs": `module.exports = "x";`,
+      "src/util.js": `module.exports = "util";`,
       "node_modules/a/package.json": JSON.stringify({
         name: "a",
         version: "1.0.0",
@@ -1240,6 +1249,7 @@ describe("N|Solid agent", () => {
       }))
       .sort((a: any, b: any) => a.path.localeCompare(b.path));
     expect(packages).toEqual([
+      { path: "lib", name: "local-lib", version: "0.2.0", dependencies: [], required: true },
       {
         path: "node_modules/.bun/d@4.0.0/node_modules/e",
         name: "e",
